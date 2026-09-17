@@ -30,6 +30,7 @@ evidence path が実在することを検査する。出力には status ごと�
 | `unimplemented` | 根拠資料が未実装を明示している、または実装が存在しない |
 | `deferred` | 参照実装・依存契約・環境などの理由で後段へ送っている |
 | `blocked` | 外部条件または未解決の契約により着手できない |
+| `unverified` | 検証未確定。参照側に存在する機能だが、compose 側の実装・host 接続・テストを確定できていない。**成功として数えない** |
 
 `management` は、`mc-dev-meta` が管理するメタ契約、`mc-kernel` が canonical にする共有契約、
 この repository が bootstrap-independent に管理する portable 契約、各 downstream repository
@@ -50,6 +51,37 @@ evidence path が実在することを検査する。出力には status ごと�
 へ寄せ、runtime の責務をこの repository にコピーしない。詳細は
 [`docs/portable-chunk.md`](portable-chunk.md) と
 [`docs/portable-light-grid.md`](portable-light-grid.md) を参照する。
+
+## 参照 parity 台帳
+
+[`src/domain/parity-catalog.ts`](../src/domain/parity-catalog.ts) の `PARITY_INVENTORY` は、
+凍結した参照実装 `takeokunn/ts-minecraft` の `docs/reference/vanilla-parity.md` の全機能行と
+`phase/04-performance-requirements.md` の FR を、compose 基準 `f603ce2` の実装状態へ突き合わせる。
+`feature-catalog.ts` が `COMPOSE_INVENTORY`(既存の compose 側カタログ)と
+`PARITY_INVENTORY` を合成して `FEATURE_INVENTORY` を公開する。validator と CLI は既存の
+1 エンジンのまま拡張されており、別の台帳エンジンは存在しない。
+
+各行は `reference` フィールドで参照側の状態を持ち、`absent` は参照に存在しない
+compose 独自拡張(wither、authoritative server)を表す。`REFERENCE_STATUSES` は
+`implemented` / `partial` / `deferred` / `absent` の 4 値。
+
+**provenance は検証ではない。** `evidence.pin`(compose 公開タグ、例 `v0.6.0`)と
+`reference.source.ref`(参照スナップショット)は、その path のファイル存在をどの revision で
+`git ls-tree` 確認したかを記録するだけであり、挙動の実装を主張しない。`implemented` の主張は
+`status` と evidence の `kind`(`source` / `test` / `gate`)および host 接続が担う。
+`pin` が `unverified` を `implemented` に格上げすることはない。また、meta mirror の
+`repos/` HEAD でのファイル存在は compose pin の根拠にしない。
+
+### 完了ゲート
+
+```console
+$ pnpm check:features --status unverified   # unverified 行と未確認理由を列挙(再検証対象)
+$ pnpm check:features --require-complete    # 必須 parity の未完了があれば exit 1
+```
+
+`--require-complete` は、参照側が `implemented` / `partial` の行(参照が機能を持つ行)のうち
+compose 側が `implemented` でない行を未完了として非ゼロ終了する。参照側 `deferred` /
+`absent`(独自拡張)は完了要件に含めない。`unverified` は常に未完了として数える。
 
 ## 更新手順
 

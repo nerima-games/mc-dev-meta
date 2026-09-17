@@ -6,7 +6,10 @@ import {
   FEATURE_MANAGEMENT,
   FEATURE_SCOPES,
   FEATURE_STATUSES,
+  REFERENCE_STATUSES,
   type FeatureRecord,
+  type FeatureReference,
+  incompleteParityRows,
   summariseFeatureInventory,
   validateFeatureInventory,
 } from '../src/domain/feature-inventory'
@@ -36,6 +39,19 @@ const makeFeature = (overrides: Partial<FeatureRecord> = {}): FeatureRecord => (
   ...overrides,
 })
 
+const referenceOf = (status: FeatureReference['status']): FeatureReference => ({
+  status,
+  sources: [{ path: 'packages/core/domain/block-type.ts', note: 'Reference source.' }],
+})
+
+const unverifiedFeature = (overrides: Partial<FeatureRecord> = {}): FeatureRecord =>
+  makeFeature({
+    status: 'unverified',
+    reference: referenceOf('implemented'),
+    unverifiedReason: 'host wiring unproven.',
+    ...overrides,
+  })
+
 describe('feature inventory', () => {
   it('contains a valid entry for every repository', () => {
     expect(FEATURE_INVENTORY.length).toBeGreaterThan(0)
@@ -44,12 +60,13 @@ describe('feature inventory', () => {
   })
 
   it('exposes the finite vocabulary used by the catalog', () => {
-    expect(FEATURE_STATUSES).toStrictEqual(['implemented', 'partial', 'unimplemented', 'deferred', 'blocked'])
+    expect(FEATURE_STATUSES).toStrictEqual(['implemented', 'partial', 'unimplemented', 'deferred', 'blocked', 'unverified'])
     expect(FEATURE_SCOPES).toContain('kernel-contract')
     expect(FEATURE_SCOPES).toContain('portable-contract')
     expect(FEATURE_EVIDENCE_KINDS).toStrictEqual(['source', 'test', 'documentation', 'gate'])
     expect(FEATURE_MANAGEMENT).toContain('kernel-canonical')
     expect(FEATURE_MANAGEMENT).toContain('portable-canonical')
+    expect(REFERENCE_STATUSES).toStrictEqual(['implemented', 'partial', 'deferred', 'absent'])
   })
 
   it('summarises implemented and unresolved records without changing their order', () => {
@@ -59,21 +76,30 @@ describe('feature inventory', () => {
       makeFeature({ id: 'test/unimplemented', status: 'unimplemented' }),
       makeFeature({ id: 'test/deferred', status: 'deferred' }),
       makeFeature({ id: 'test/blocked', status: 'blocked' }),
+      makeFeature({ id: 'test/unverified', status: 'unverified' }),
     ])
 
     expect(summary).toStrictEqual({
-      total: 5,
+      total: 6,
       byStatus: {
         implemented: 1,
         partial: 1,
         unimplemented: 1,
         deferred: 1,
         blocked: 1,
+        unverified: 1,
       },
-      unresolved: ['test/partial', 'test/unimplemented', 'test/deferred', 'test/blocked'],
+      unresolved: ['test/partial', 'test/unimplemented', 'test/deferred', 'test/blocked', 'test/unverified'],
       allImplemented: false,
     })
     expect(summariseFeatureInventory([makeFeature()]).allImplemented).toBe(true)
+  })
+
+  it('never counts an unverified row as success in the summary', () => {
+    const summary = summariseFeatureInventory([unverifiedFeature()])
+    expect(summary.allImplemented).toBe(false)
+    expect(summary.unresolved).toContain('test/feature')
+    expect(summary.byStatus.unverified).toBe(1)
   })
 
   it('reports duplicate, missing, and malformed feature metadata', () => {
@@ -216,5 +242,80 @@ describe('feature inventory', () => {
     expect(validateFeatureInventory([blocked]).issues).not.toContainEqual(
       expect.objectContaining({ code: 'blocked-status-mismatch' }),
     )
+  })
+
+  it('accepts a well-formed unverified parity row', () => {
+    const codes = validateFeatureInventory([unverifiedFeature()]).issues.map((issue) => issue.code)
+    expect(codes).not.toContain('unverified-needs-reason')
+    expect(codes).not.toContain('unverified-needs-reference')
+    expect(codes).not.toContain('invalid-reference-status')
+    expect(codes).not.toContain('empty-reference-sources')
+    expect(codes).not.toContain('empty-reference-source')
+    expect(codes).not.toContain('unsafe-reference-path')
+  })
+
+  it('requires a reason and a reference for unverified rows', () => {
+    const noReason = unverifiedFeature({ id: 'test/no-reason', unverifiedReason: '  ' })
+    const noReference = makeFeature({ id: 'test/no-reference', status: 'unverified', unverifiedReason: 'x' })
+    const codes = validateFeatureInventory([noReason, noReference]).issues.map((issue) => issue.code)
+
+    expect(codes).toContain('unverified-needs-reason')
+    expect(codes).toContain('unverified-needs-reference')
+  })
+
+  it('validates reference status and source shape', () => {
+    const badStatus = unverifiedFeature({
+      id: 'test/bad-status',
+      reference: referenceOf('not-a-status' as FeatureReference['status']),
+    })
+    const emptySources = unverifiedFeature({
+      id: 'test/empty-sources',
+      reference: { status: 'implemented', sources: [] },
+    })
+    const emptyPath = unverifiedFeature({
+      id: 'test/empty-path',
+      reference: { status: 'implemented', sources: [{ path: '  ', note: 'x' }] },
+    })
+    const emptyNote = unverifiedFeature({
+      id: 'test/empty-note',
+      reference: { status: 'implemented', sources: [{ path: 'packages/x.ts', note: '  ' }] },
+    })
+    const unsafePath = unverifiedFeature({
+      id: 'test/unsafe-path',
+      reference: { status: 'implemented', sources: [{ path: '/absolute/path', note: 'x' }] },
+    })
+    const result = validateFeatureInventory([badStatus, emptySources, emptyPath, emptyNote, unsafePath])
+    const codes = result.issues.map((issue) => issue.code)
+
+    expect(codes).toContain('invalid-reference-status')
+    expect(codes).toContain('empty-reference-sources')
+    expect(codes.filter((code) => code === 'empty-reference-source')).toHaveLength(2)
+    expect(codes).toContain('unsafe-reference-path')
+  })
+
+  it('does not require evidence when a reference anchors the row, and never treats unverified as implemented', () => {
+    const referenceAnchored = makeFeature({
+      id: 'test/reference-anchored',
+      status: 'unverified',
+      evidence: [],
+      reference: referenceOf('implemented'),
+      unverifiedReason: 'host wiring unproven.',
+    })
+    const result = validateFeatureInventory([referenceAnchored])
+    expect(result.issues.map((issue) => issue.code)).not.toContain('missing-evidence')
+    expect(result.issues.map((issue) => issue.code)).not.toContain('implemented-needs-source')
+    expect(result.issues.map((issue) => issue.code)).not.toContain('implemented-needs-validation')
+  })
+
+  it('treats only reference-implemented/partial rows as completion requirements', () => {
+    const rows: ReadonlyArray<FeatureRecord> = [
+      unverifiedFeature({ id: 'parity/unverified', reference: referenceOf('implemented') }),
+      makeFeature({ id: 'parity/partial', status: 'partial', reference: referenceOf('implemented') }),
+      makeFeature({ id: 'parity/done', status: 'implemented', reference: referenceOf('implemented') }),
+      unverifiedFeature({ id: 'parity/deferred', reference: referenceOf('deferred') }),
+      makeFeature({ id: 'parity/absent', status: 'deferred', reference: referenceOf('absent') }),
+    ]
+
+    expect(incompleteParityRows(rows)).toEqual(['parity/unverified', 'parity/partial'])
   })
 })

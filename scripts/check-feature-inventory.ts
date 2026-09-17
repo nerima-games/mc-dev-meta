@@ -11,6 +11,8 @@ import {
   FEATURE_INVENTORY,
   FEATURE_INVENTORY_VALIDATION,
   FEATURE_STATUSES,
+  type FeatureStatus,
+  incompleteParityRows,
   summariseFeatureInventory,
 } from '../src/domain/feature-inventory'
 import { REPOS_DIRECTORY } from '../src/domain/workspace'
@@ -24,6 +26,19 @@ const print = (line: string): void => {
 
 const printError = (line: string): void => {
   process.stderr.write(`${line}\n`)
+}
+
+const hasStatus = (value: string): value is FeatureStatus =>
+  (FEATURE_STATUSES as ReadonlyArray<string>).includes(value)
+
+const printStatusFilter = (status: FeatureStatus): number => {
+  const rows = FEATURE_INVENTORY.filter((feature) => feature.status === status)
+  for (const feature of rows) {
+    const reason = feature.status === 'unverified' && feature.unverifiedReason ? ` [unverified] ${feature.unverifiedReason}` : ''
+    print(`${feature.id} — ${feature.summary}${reason}`)
+  }
+  print(`feature inventory: ${String(rows.length)} ${status} feature(s)`)
+  return 0
 }
 
 const repositoryDirectory = (repository: string): string =>
@@ -70,6 +85,22 @@ const checkEvidence = async (
 }
 
 const main = async (): Promise<number> => {
+  const args = process.argv.slice(2)
+  const statusIndex = args.indexOf('--status')
+  const requireComplete = args.includes('--require-complete')
+
+  let statusFilter: FeatureStatus | undefined
+  if (statusIndex >= 0) {
+    const value = args[statusIndex + 1]
+    if (value === undefined || !hasStatus(value)) {
+      printError(
+        `feature inventory: unknown status ${value === undefined ? '(missing)' : value}; valid statuses: ${FEATURE_STATUSES.join(', ')}`,
+      )
+      return 2
+    }
+    statusFilter = value
+  }
+
   if (!FEATURE_INVENTORY_VALIDATION.ok) {
     for (const issue of FEATURE_INVENTORY_VALIDATION.issues) {
       printError(`feature inventory: ${issue.code} [${issue.featureId}] ${issue.detail}`)
@@ -104,6 +135,29 @@ const main = async (): Promise<number> => {
   print(
     `feature inventory: ${String(summary.total)} features, ${String(checked.length)} evidence files checked, statuses: ${statusMessage}, unresolved: ${unresolvedMessage}, skipped repositories: ${skippedMessage}`,
   )
+
+  if (requireComplete) {
+    const incomplete = incompleteParityRows(FEATURE_INVENTORY)
+    if (incomplete.length > 0) {
+      printError(`feature inventory: ${String(incomplete.length)} required parity feature(s) incomplete: ${incomplete.join(', ')}`)
+      return 1
+    }
+    print('feature inventory: all required parity features are implemented')
+    return 0
+  }
+
+  if (statusFilter !== undefined) {
+    return printStatusFilter(statusFilter)
+  }
+
+  const unverified = FEATURE_INVENTORY.filter((feature) => feature.status === 'unverified')
+  if (unverified.length > 0) {
+    print('re-verification targets (unverified):')
+    for (const feature of unverified) {
+      print(`  ${feature.id} — ${feature.unverifiedReason ?? ''}`)
+    }
+  }
+
   return 0
 }
 

@@ -1,4 +1,5 @@
 import type { FeatureEvidence, FeatureRecord } from './feature-inventory'
+import { PARITY_INVENTORY } from './parity-catalog'
 
 /** Static cross-repository feature records; validation lives in feature-inventory.ts. */
 const source = (repository: string, path: string, note: string): FeatureEvidence => ({
@@ -36,7 +37,7 @@ const gate = (repository: string, path: string, note: string): FeatureEvidence =
  * data-only: it records what is implemented, what is still partial, and which
  * contracts belong in mc-kernel or in this workspace binder.
  */
-export const FEATURE_INVENTORY: ReadonlyArray<FeatureRecord> = [
+export const COMPOSE_INVENTORY = [
   {
     id: 'meta/repository-roster',
     owner: 'mc-dev-meta',
@@ -523,3 +524,5 @@ export const FEATURE_INVENTORY: ReadonlyArray<FeatureRecord> = [
     ],
   },
 ] as const
+
+export const FEATURE_INVENTORY: ReadonlyArray<FeatureRecord> = [...COMPOSE_INVENTORY, ...PARITY_INVENTORY]
